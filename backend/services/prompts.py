@@ -22,6 +22,12 @@ PERSONALITY_PROMPTS: dict[str, str] = {
 }
 
 
+_PARAGRAPH_STYLE_RULE = (
+    "Write responses in clear, well-structured paragraphs rather than Markdown tables. "
+    "Do not use tables unless the user explicitly asks for a table."
+)
+
+
 def resolve_system_prompt(
     personality: str = "default",
     custom_prompt: str | None = None,
@@ -31,7 +37,8 @@ def resolve_system_prompt(
         return custom_prompt.strip()
 
     key = (personality or "default").strip().lower()
-    return PERSONALITY_PROMPTS.get(key, PERSONALITY_PROMPTS["default"])
+    base_prompt = PERSONALITY_PROMPTS.get(key, PERSONALITY_PROMPTS["default"])
+    return f"{base_prompt} {_PARAGRAPH_STYLE_RULE}"
 
 
 def list_personalities() -> list[str]:
