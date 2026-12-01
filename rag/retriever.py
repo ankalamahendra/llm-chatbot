@@ -20,15 +20,23 @@ class RAGRetriever:
         embedding_service: EmbeddingService | None = None,
         vector_store: FAISSVectorStore | None = None,
         top_k: int | None = None,
+        chunk_size: int | None = None,
+        chunk_overlap: int | None = None,
     ) -> None:
         self.embeddings = embedding_service or EmbeddingService()
         self.vector_store = vector_store or FAISSVectorStore()
         self.top_k = top_k if top_k is not None else settings.top_k_results
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
 
     def ingest_file(self, file_path: Path) -> int:
         """Extract text, split into chunks, embed, and store in FAISS."""
         documents = load_document(file_path)
-        chunks = split_documents(documents)
+        chunks = split_documents(
+            documents,
+            chunk_size=self.chunk_size,
+            chunk_overlap=self.chunk_overlap,
+        )
         if not chunks:
             return 0
 

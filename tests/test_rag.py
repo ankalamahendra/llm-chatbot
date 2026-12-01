@@ -43,6 +43,8 @@ def test_chunk_ingest_persist_and_retrieve(tmp_path: Path) -> None:
         embedding_service=FakeEmbeddingService(),
         vector_store=FAISSVectorStore(store_dir=index_dir),
         top_k=2,
+        chunk_size=90,
+        chunk_overlap=20,
     )
     count = retriever.ingest_file(doc_path)
     assert count >= 2
