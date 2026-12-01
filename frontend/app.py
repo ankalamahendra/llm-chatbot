@@ -31,6 +31,8 @@ def init_session_state() -> None:
         "custom_system_prompt": "",
         "streaming_enabled": True,
         "use_rag": False,
+        "indexed_upload_key": None,
+        "last_upload_notice": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -154,27 +156,47 @@ def render_sidebar(client: BackendAPIClient) -> None:
 
         st.divider()
         st.subheader("Knowledge Base (RAG)")
-        st.session_state.use_rag = st.toggle(
-            "Ground answers in uploaded docs",
-            value=st.session_state.use_rag,
-            help="Uses uploaded PDF/TXT documents once Phase 7 vector retrieval is active.",
-        )
         uploaded_file = st.file_uploader(
             "Upload PDF or TXT",
             type=["pdf", "txt"],
             accept_multiple_files=False,
         )
-        if uploaded_file is not None and st.button("Upload Document", use_container_width=True):
-            with st.spinner("Uploading document..."):
-                try:
-                    res = client.upload_document(
-                        filename=uploaded_file.name,
-                        content=uploaded_file.getvalue(),
-                        content_type=uploaded_file.type or "application/octet-stream",
-                    )
-                    st.success(f"{res['filename']} ({res['status']}): {res['message']}")
-                except APIClientError as exc:
-                    st.error(str(exc))
+        if uploaded_file is not None:
+            file_key = f"{uploaded_file.name}:{uploaded_file.size}"
+            if file_key != st.session_state.indexed_upload_key:
+                with st.spinner(f"Indexing {uploaded_file.name} (first run may download embeddings)..."):
+                    try:
+                        res = client.upload_document(
+                            filename=uploaded_file.name,
+                            content=uploaded_file.getvalue(),
+                            content_type=uploaded_file.type or "application/octet-stream",
+                        )
+                        st.session_state.indexed_upload_key = file_key
+                        st.session_state.use_rag = True
+                        st.session_state.last_upload_notice = (
+                            f"{res['filename']} ({res['status']}): {res['message']}"
+                        )
+                    except APIClientError as exc:
+                        st.session_state.last_upload_notice = ""
+                        st.error(str(exc))
+
+        if st.session_state.last_upload_notice:
+            st.success(st.session_state.last_upload_notice)
+
+        st.session_state.use_rag = st.toggle(
+            "Ground answers in uploaded docs",
+            value=st.session_state.use_rag,
+            help="Automatically enabled when a document is uploaded.",
+        )
+
+        try:
+            indexed_docs = client.list_documents()
+        except APIClientError:
+            indexed_docs = []
+        if indexed_docs:
+            st.caption("Indexed docs: " + ", ".join(f"`{doc}`" for doc in indexed_docs))
+        else:
+            st.caption("No documents indexed yet.")
 
         st.divider()
         st.subheader("Session Metrics & Export")

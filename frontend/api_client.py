@@ -20,11 +20,17 @@ class BackendAPIClient:
         self.base_url = resolved.rstrip("/")
         self.timeout = timeout
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
         """Execute a synchronous HTTP request and surface clean error messages."""
         url = f"{self.base_url}{path}"
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=timeout or self.timeout) as client:
                 response = client.request(method, url, **kwargs)
         except httpx.RequestError as exc:
             raise APIClientError(
@@ -143,4 +149,8 @@ class BackendAPIClient:
     ) -> dict[str, Any]:
         """Upload a PDF or TXT document to the backend."""
         files = {"file": (filename, content, content_type)}
-        return self._request("POST", "/upload", files=files).json()
+        return self._request("POST", "/upload", files=files, timeout=180.0).json()
+
+    def list_documents(self) -> list[str]:
+        """Fetch filenames currently indexed in the FAISS vector store."""
+        return self._request("GET", "/documents").json().get("documents", [])
