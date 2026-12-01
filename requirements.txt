@@ -1,0 +1,26 @@
+# --- Core Backend & Validation ---
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.12
+httpx>=0.27.0
+
+# --- LLM Integration ---
+openai>=1.50.0
+tiktoken>=0.8.0
+
+# --- Frontend ---
+streamlit>=1.40.0
+
+# --- Database (SQLite built-in; psycopg2-binary optional for PostgreSQL) ---
+sqlalchemy>=2.0.35
+
+# --- RAG, Document Processing & Vector Store ---
+pypdf>=5.0.0
+faiss-cpu>=1.9.0
+langchain-text-splitters>=0.3.0
+sentence-transformers>=3.2.0
+
+# --- Testing ---
+pytest>=8.3.0
