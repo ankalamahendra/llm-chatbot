@@ -1,5 +1,6 @@
 """Streamlit web interface for the End-to-End LLM Conversational AI Application."""
 
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -14,9 +15,47 @@ if str(PROJECT_ROOT) not in sys.path:
 
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
-from frontend.api_client import APIClientError, BackendAPIClient  # noqa: E402
+from frontend.api_client import (  # noqa: E402
+    APIClientError,
+    BackendAPIClient,
+    LocalBackendClient,
+)
 
 PERSONALITY_OPTIONS = ["default", "tutor", "coder", "concise"]
+
+
+def _sync_secrets_to_env() -> None:
+    """Copy top-level Streamlit Secrets into os.environ for backend config compatibility."""
+    try:
+        for key, value in st.secrets.items():
+            if isinstance(value, (str, int, float, bool)):
+                os.environ.setdefault(str(key), str(value))
+    except Exception:
+        # No secrets.toml configured locally; rely on .env / process environment.
+        pass
+
+
+@st.cache_resource(max_entries=1)
+def _get_local_client() -> LocalBackendClient:
+    """Create and cache a single in-process backend client for standalone deployments."""
+    return LocalBackendClient()
+
+
+def get_backend_client() -> BackendAPIClient | LocalBackendClient:
+    """Return HTTP FastAPI client when configured and reachable, else in-process client."""
+    standalone = os.getenv("STANDALONE_MODE", "").strip().lower() in {"1", "true", "yes"}
+    backend_url = os.getenv("BACKEND_URL", "").strip()
+    if standalone or not backend_url:
+        return _get_local_client()
+
+    http_client = BackendAPIClient(base_url=backend_url)
+    is_local_url = "127.0.0.1" in backend_url or "localhost" in backend_url
+    if is_local_url:
+        try:
+            http_client.health()
+        except APIClientError:
+            return _get_local_client()
+    return http_client
 
 
 def init_session_state() -> None:
@@ -48,7 +87,10 @@ def reset_active_conversation() -> None:
     st.session_state.last_turn_tokens = 0
 
 
-def load_conversation(client: BackendAPIClient, session_id: str) -> None:
+def load_conversation(
+    client: BackendAPIClient | LocalBackendClient,
+    session_id: str,
+) -> None:
     """Load an existing conversation from the backend into Streamlit state."""
     detail = client.get_conversation(session_id)
     st.session_state.session_id = detail["session_id"]
@@ -59,7 +101,7 @@ def load_conversation(client: BackendAPIClient, session_id: str) -> None:
     st.session_state.messages = detail.get("messages", [])
 
 
-def render_sidebar(client: BackendAPIClient) -> None:
+def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
     """Render session controls, AI settings, RAG upload, and token metrics."""
     with st.sidebar:
         st.title("LLM Chatbot")
@@ -77,13 +119,13 @@ def render_sidebar(client: BackendAPIClient) -> None:
 
         col_new, col_clear = st.columns(2)
         with col_new:
-            if st.button("+ New Chat", use_container_width=True):
+            if st.button("+ New Chat", width="stretch"):
                 reset_active_conversation()
                 st.rerun()
         with col_clear:
             if st.button(
                 "Clear Chat",
-                use_container_width=True,
+                width="stretch",
                 disabled=st.session_state.session_id is None,
             ):
                 try:
@@ -113,7 +155,7 @@ def render_sidebar(client: BackendAPIClient) -> None:
                     if st.button(
                         label,
                         key=f"select_{sid}",
-                        use_container_width=True,
+                        width="stretch",
                         type="primary" if is_active else "secondary",
                     ):
                         try:
@@ -215,7 +257,7 @@ def render_sidebar(client: BackendAPIClient) -> None:
                     data=md_export,
                     file_name=f"chat_{st.session_state.session_id[:8]}.md",
                     mime="text/markdown",
-                    use_container_width=True,
+                    width="stretch",
                 )
             except APIClientError:
                 pass
@@ -242,7 +284,10 @@ def render_chat_history() -> None:
                 st.caption(f"Sources: {', '.join(sources)}")
 
 
-def handle_user_prompt(client: BackendAPIClient, prompt: str) -> None:
+def handle_user_prompt(
+    client: BackendAPIClient | LocalBackendClient,
+    prompt: str,
+) -> None:
     """Send a user message to the backend and render the AI response."""
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
@@ -322,9 +367,10 @@ def main() -> None:
         page_icon="💬",
         layout="wide",
     )
+    _sync_secrets_to_env()
     init_session_state()
 
-    client = BackendAPIClient()
+    client = get_backend_client()
     render_sidebar(client)
 
     st.header(st.session_state.session_title)

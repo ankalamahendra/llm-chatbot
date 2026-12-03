@@ -10,6 +10,7 @@ from backend.main import create_app
 from backend.routes import documents as documents_route
 from backend.services.chat_service import ChatService
 from backend.services.memory_service import MemoryService
+from frontend.api_client import APIClientError, LocalBackendClient
 from rag.retriever import RAGRetriever
 from rag.vector_store import FAISSVectorStore
 from tests.conftest import FakeEmbeddingService, FakeLLMService
@@ -124,3 +125,60 @@ def test_upload_and_rag_chat(api_client: TestClient) -> None:
     )
     assert rag_resp.status_code == 200
     assert "policy.txt" in rag_resp.json()["sources"]
+
+
+def test_local_backend_client_standalone(
+    tmp_path: Path,
+    sqlite_memory: MemoryService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.dependencies as deps
+
+    fake_llm = FakeLLMService()
+    rag_retriever = RAGRetriever(
+        embedding_service=FakeEmbeddingService(),
+        vector_store=FAISSVectorStore(store_dir=tmp_path / "local_faiss"),
+        top_k=2,
+    )
+    chat_service = ChatService(
+        llm_service=fake_llm,
+        memory_service=sqlite_memory,
+        rag_retriever=rag_retriever,
+    )
+
+    monkeypatch.setattr(deps, "get_memory_service", lambda: sqlite_memory)
+    monkeypatch.setattr(deps, "get_rag_retriever", lambda: rag_retriever)
+    monkeypatch.setattr(deps, "get_chat_service", lambda: chat_service)
+
+    client = LocalBackendClient()
+    monkeypatch.setattr(client, "_base_dir", tmp_path)
+
+    assert client.health()["status"] == "ok"
+
+    res = client.send_chat(message="Hello standalone", personality="concise")
+    sid = res["session_id"]
+    assert res["reply"] == "Echo: Hello standalone"
+
+    stream_meta: dict = {}
+    deltas = list(client.stream_chat(message="Stream standalone", stream_meta=stream_meta, session_id=sid))
+    assert "".join(deltas).startswith("Hello from stream:")
+    assert stream_meta["done"] is True
+    assert stream_meta["session_id"] == sid
+
+    with pytest.raises(APIClientError):
+        client.upload_document("bad.exe", b"data", "application/octet-stream")
+
+    up = client.upload_document(
+        "guide.txt",
+        b"Streamlit Community Cloud runs frontend/app.py standalone.",
+        "text/plain",
+    )
+    assert up["status"] == "indexed"
+    assert "guide.txt" in client.list_documents()
+
+    rag_res = client.send_chat(message="What runs standalone?", session_id=sid, use_rag=True)
+    assert "guide.txt" in rag_res["sources"]
+    assert len(client.list_conversations()) == 1
+    assert "Hello standalone" in client.export_conversation(sid, fmt="markdown")
+    client.delete_conversation(sid)
+    assert client.list_conversations() == []

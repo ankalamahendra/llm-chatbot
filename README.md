@@ -239,6 +239,28 @@ docker compose up --build -d
 
 ---
 
+### Option 3: Streamlit Community Cloud (Free 24/7 Cloud Hosting)
+
+`frontend/app.py` automatically runs in standalone in-process mode (`LocalBackendClient`) when `BACKEND_URL` is unset or `STANDALONE_MODE=true`.
+
+1. Push this repository to GitHub (`main` branch).
+2. Open [share.streamlit.io](https://share.streamlit.io/), click **Create app**, and select:
+   - **Repository:** `ankalamahendra/llm-chatbot`
+   - **Branch:** `main`
+   - **Main file path:** `frontend/app.py`
+3. Under **Advanced settings → Secrets**, paste your configuration:
+   ```toml
+   STANDALONE_MODE = "true"
+   OPENAI_API_KEY = "your-api-key-here"
+   LLM_BASE_URL = "https://api.groq.com/openai/v1"
+   LLM_MODEL = "openai/gpt-oss-20b"
+   EMBEDDING_PROVIDER = "huggingface"
+   EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+   ```
+4. Under **Settings → Sharing**, set the app to **Private** (only authorized emails can access it).
+
+---
+
 ## Publishing to GitHub
 
 1. Install [Git for Windows](https://git-scm.com/downloads/win) if not already installed.
