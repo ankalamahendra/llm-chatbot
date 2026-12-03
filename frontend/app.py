@@ -1,5 +1,7 @@
 """Streamlit web interface for the End-to-End LLM Conversational AI Application."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import sys
@@ -35,6 +37,34 @@ def _sync_secrets_to_env() -> None:
         pass
 
 
+def _is_standalone_mode() -> bool:
+    """Return True when running without an external FastAPI BACKEND_URL."""
+    standalone = os.getenv("STANDALONE_MODE", "").strip().lower() in {"1", "true", "yes"}
+    backend_url = os.getenv("BACKEND_URL", "").strip()
+    return standalone or not backend_url
+
+
+def _isolate_browser_sessions() -> bool:
+    """Scope sidebar history/uploads to the active browser session in standalone mode."""
+    raw = os.getenv("ISOLATE_BROWSER_SESSIONS", "").strip().lower()
+    if raw in {"1", "true", "yes"}:
+        return True
+    if raw in {"0", "false", "no"}:
+        return False
+    return _is_standalone_mode()
+
+
+def _get_max_session_messages() -> int:
+    """Return max user prompts allowed per browser session (0 disables the cap)."""
+    raw = os.getenv("MAX_SESSION_MESSAGES", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return 20 if _is_standalone_mode() else 0
+
+
 @st.cache_resource(max_entries=1)
 def _get_local_client() -> LocalBackendClient:
     """Create and cache a single in-process backend client for standalone deployments."""
@@ -43,9 +73,8 @@ def _get_local_client() -> LocalBackendClient:
 
 def get_backend_client() -> BackendAPIClient | LocalBackendClient:
     """Return HTTP FastAPI client when configured and reachable, else in-process client."""
-    standalone = os.getenv("STANDALONE_MODE", "").strip().lower() in {"1", "true", "yes"}
     backend_url = os.getenv("BACKEND_URL", "").strip()
-    if standalone or not backend_url:
+    if _is_standalone_mode():
         return _get_local_client()
 
     http_client = BackendAPIClient(base_url=backend_url)
@@ -72,6 +101,9 @@ def init_session_state() -> None:
         "use_rag": False,
         "indexed_upload_key": None,
         "last_upload_notice": "",
+        "owned_session_ids": [],
+        "uploaded_doc_names": [],
+        "session_message_count": 0,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -143,6 +175,10 @@ def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
         except APIClientError:
             conversations = []
 
+        if _isolate_browser_sessions():
+            owned = set(st.session_state.owned_session_ids)
+            conversations = [c for c in conversations if c["session_id"] in owned]
+
         if not conversations:
             st.caption("No saved conversations yet.")
         else:
@@ -167,6 +203,8 @@ def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
                     if st.button("🗑", key=f"delete_{sid}", help="Delete conversation"):
                         try:
                             client.delete_conversation(sid)
+                            if sid in st.session_state.owned_session_ids:
+                                st.session_state.owned_session_ids.remove(sid)
                             if is_active:
                                 reset_active_conversation()
                             st.rerun()
@@ -215,6 +253,8 @@ def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
                         )
                         st.session_state.indexed_upload_key = file_key
                         st.session_state.use_rag = True
+                        if res["filename"] not in st.session_state.uploaded_doc_names:
+                            st.session_state.uploaded_doc_names.append(res["filename"])
                         st.session_state.last_upload_notice = (
                             f"{res['filename']} ({res['status']}): {res['message']}"
                         )
@@ -235,6 +275,9 @@ def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
             indexed_docs = client.list_documents()
         except APIClientError:
             indexed_docs = []
+        if _isolate_browser_sessions():
+            allowed_docs = set(st.session_state.uploaded_doc_names)
+            indexed_docs = [doc for doc in indexed_docs if doc in allowed_docs]
         if indexed_docs:
             st.caption("Indexed docs: " + ", ".join(f"`{doc}`" for doc in indexed_docs))
         else:
@@ -245,6 +288,12 @@ def render_sidebar(client: BackendAPIClient | LocalBackendClient) -> None:
         m1, m2 = st.columns(2)
         m1.metric("Last Turn", st.session_state.last_turn_tokens)
         m2.metric("Session Total", st.session_state.session_total_tokens)
+
+        max_msgs = _get_max_session_messages()
+        if max_msgs > 0:
+            st.caption(
+                f"Demo quota: {st.session_state.session_message_count} / {max_msgs} messages used"
+            )
 
         if st.session_state.session_id:
             try:
@@ -289,6 +338,14 @@ def handle_user_prompt(
     prompt: str,
 ) -> None:
     """Send a user message to the backend and render the AI response."""
+    max_msgs = _get_max_session_messages()
+    if max_msgs > 0 and st.session_state.session_message_count >= max_msgs:
+        st.warning(
+            f"Demo limit reached ({max_msgs} messages per browser session). "
+            "Refresh the page to start a fresh demo session."
+        )
+        return
+
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -346,6 +403,13 @@ def handle_user_prompt(
             if sources:
                 st.caption(f"Sources: {', '.join(sources)}")
 
+            st.session_state.session_message_count += 1
+            if (
+                st.session_state.session_id
+                and st.session_state.session_id not in st.session_state.owned_session_ids
+            ):
+                st.session_state.owned_session_ids.append(st.session_state.session_id)
+
             st.session_state.messages.append(
                 {
                     "role": "assistant",
@@ -376,7 +440,19 @@ def main() -> None:
     st.header(st.session_state.session_title)
     render_chat_history()
 
-    if prompt := st.chat_input("Ask anything..."):
+    max_msgs = _get_max_session_messages()
+    limit_reached = max_msgs > 0 and st.session_state.session_message_count >= max_msgs
+    if limit_reached:
+        st.info(
+            f"Demo limit reached ({max_msgs} messages per browser session). "
+            "Refresh the page to start a new session."
+        )
+
+    if prompt := st.chat_input(
+        "Ask anything...",
+        max_chars=4000,
+        disabled=limit_reached,
+    ):
         handle_user_prompt(client, prompt)
 
 
